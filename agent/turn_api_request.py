@@ -293,17 +293,38 @@ def _fit_message(message: Any) -> Any:
     differs, signatures and encrypted entries keep their full price."""
     if not isinstance(message, dict) or message.get("role") != "assistant":
         return message
-    text = message.get("reasoning_content")
+    row = message.copy()
+    text = row.get("reasoning_content")
     if not isinstance(text, str) or not text.strip():
-        return message
-    row = {key: value for key, value in message.items() if key != "reasoning" or value != text}
-    if isinstance(row.get("reasoning_details"), list):
-        row["reasoning_details"] = [
-            {key: value for key, value in item.items()
-             if not (key in {"text", "summary"} and isinstance(value, str) and value in text)}
-            if isinstance(item, dict) else item for item in row["reasoning_details"]
-        ]
+        text = row.get("reasoning")
+        if not isinstance(text, str) or not text.strip():
+            return message
+    elif row.get("reasoning") == text:
+        del row["reasoning"]
+    details = row.get("reasoning_details")
+    if isinstance(details, list):
+        spans = [(0, len(text))]
+        row["reasoning_details"] = [_fit_detail(item, text, spans) for item in details]
     return row
+
+
+def _fit_detail(item: Any, text: str, spans: list[tuple[int, int]]) -> Any:
+    """Charge each plain-text span against at most one detail, without joining gaps."""
+    if not isinstance(item, dict):
+        return item
+    detail = item.copy()
+    for key in ("text", "summary"):
+        value = item.get(key)
+        if not isinstance(value, str) or not value:
+            continue
+        for i, (start, end) in enumerate(spans):
+            pos = text.find(value, start, end)
+            if pos != -1:
+                stop = pos + len(value)
+                spans[i:i + 1] = [(a, b) for a, b in ((start, pos), (stop, end)) if a < b]
+                del detail[key]
+                break
+    return detail
 
 
 def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:

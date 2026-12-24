@@ -42,6 +42,34 @@ def test_fit_counts_replayed_reasoning_once_without_changing_the_request(provide
     assert not deferred_request_fits(agent, {"messages": [different], "max_tokens": 100}, 100)
 
 
+@pytest.mark.parametrize("pad", [{}, {"reasoning_content": " "}])
+def test_fit_keeps_one_plain_copy_without_reasoning_content(pad):
+    text = "thinking" * 300
+    reply = dict(pad, role="assistant", reasoning=text, reasoning_details=[{"text": text}])
+    payload = {"messages": [reply], "max_tokens": 100}
+    before = repr(payload)
+    assert deferred_request_fits(_fit_agent(1000), payload, 100)
+    assert not deferred_request_fits(_fit_agent(400), payload, 100)
+    assert repr(payload) == before
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_fit_discounts_each_plain_span_only_once(reverse):
+    part = "a" * 1600
+    text = part + "\n\n" + "b" * 800
+    for details, fits in [
+        ([{"text": text}] * 4, False),
+        ([{"summary": part}, {"text": text}], False),
+        ([{"summary": part}, {"text": "b" * 800}], True),
+    ]:
+        reply = dict(role="assistant", reasoning_content=text,
+                     reasoning_details=details[::-1] if reverse else details)
+        payload = {"messages": [reply], "max_tokens": 100}
+        before = repr(payload)
+        assert deferred_request_fits(_fit_agent(1000), payload, 100) is fits
+        assert repr(payload) == before
+
+
 def test_fresh_fit_after_tools_and_route_change():
     agent = _fit_agent(1000)
     payload = {"messages": _USER, "max_tokens": 100}
