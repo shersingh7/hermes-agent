@@ -12,8 +12,14 @@ Bodies are rebound onto ``server.py`` globals at install time
 from __future__ import annotations
 
 import atexit
+from collections.abc import Callable
 
 from .method_ctx import bind_module
+
+# Supplied by server.py when bind_module installs these functions.
+_session_uses_compute_host: Callable[[dict], bool]
+_drain_when_agent_ready: Callable[..., None]
+_drain_queued_prompt: Callable[..., bool]
 
 # Identity for the process-owned host. A later owner can replace it; clear is
 # identity-conditional so this process cannot drop that replacement.
@@ -60,10 +66,18 @@ def inject_tui_session_message(*, session_key: str, content: str, plugin_id: str
             return True
     rid = f"inject-{uuid.uuid4().hex[:8]}"
     threading.Thread(
-        target=_drain_queued_prompt, args=(rid, sid, session),
+        target=_drain_plugin_prompt, args=(rid, sid, session),
         daemon=True, name=f"tui-inject-{sid[:8]}",
     ).start()
     return True
+
+
+def _drain_plugin_prompt(rid, sid, session) -> None:
+    # A compute host owns its agent remotely. Only an inline turn needs a local build.
+    if session.get("agent") is None and not _session_uses_compute_host(session):
+        _drain_when_agent_ready(rid, sid, session)
+    else:
+        _drain_queued_prompt(rid, sid, session)
 
 
 def install_tui_message_injector(manager=None) -> None:

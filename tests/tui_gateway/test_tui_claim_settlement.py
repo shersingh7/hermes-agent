@@ -355,6 +355,47 @@ def _wait_settled(session) -> None:
     _wait_for(lambda: not session["running"] and session.get("_turn_claim") is None, "the stopped turn to settle")
 
 
+def test_plugin_prompt_waits_for_the_deferred_agent_before_claiming(deferred_build, monkeypatch):
+    agent, session, emitted = deferred_build
+    session["session_key"] = "plugin-target"
+    building = threading.Event()
+    monkeypatch.setattr(server, "_start_agent_build", lambda *_: building.set())
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda _session: False)
+    try:
+        assert server.inject_tui_session_message(session_key="plugin-target", content="report")
+        _wait_for(lambda: building.is_set() or any(e == "message.complete" for e, _ in emitted),
+                  "the plugin drain to start the build or finish the turn")
+        assert session.get("queued_prompt"), "plugin prompt consumed before the agent attached"
+        assert not session["running"]
+    finally:
+        session["agent"] = agent
+        session["agent_ready"].set()
+    _wait_for(lambda: agent.runs and _idle(session), "the plugin prompt to run once the agent attaches")
+    assert agent.runs == [("report", False)]
+
+
+def test_plugin_prompt_for_compute_host_needs_no_local_agent(deferred_build, monkeypatch):
+    agent, session, _ = deferred_build
+    session["session_key"] = "remote-target"
+    submitted = []
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda _session: True)
+
+    def submit(_rid, sid, _session, text, **kwargs):
+        submitted.append((sid, text))
+        return {}
+
+    monkeypatch.setattr(server, "_submit_prompt_to_compute_host", submit)
+    try:
+        assert server.inject_tui_session_message(session_key="remote-target", content="report")
+        _wait_for(lambda: submitted, "the compute host to receive the prompt without a local build")
+        assert submitted == [("sid", "report")]
+        assert not agent.runs
+    finally:
+        session["agent_ready"].set()
+        session["running"] = False
+        session.pop("_turn_claim", None)
+
+
 def test_prompt_queued_after_a_stop_during_a_deferred_build_waits_for_the_build(deferred_build, monkeypatch):
     agent, session, emitted = deferred_build
     monkeypatch.setattr(server, "_AGENT_BUILD_WAIT_SLICE", 0.5)  # the Stop is noticed after the queueing
